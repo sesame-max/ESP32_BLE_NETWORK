@@ -87,4 +87,4 @@ I (6748) app_ble: Status: CONNECTED|192.168.0.110|-30|MyWiFi  # 连接成功
 
 ## 许可
 
-ESP-IDF 项目模板，Apache 2.0 许可。
+ESP-IDF 项目模板，MIT 许可。
