@@ -2,30 +2,13 @@
 
 #include "driver/gpio.h"
 #include "esp_err.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
 
 #define LED_GPIO GPIO_NUM_12
 
-static TaskHandle_t s_led_blink_task_handle;
-static uint32_t s_blink_period_ms;
-
-static void led_set(bool on)
-{
-    gpio_set_level(LED_GPIO, on ? 1 : 0);
-}
-
-static void led_blink_task(void *arg)
-{
-    bool led_on = false;
-
-    while (true)
-    {
-        led_on = !led_on;
-        led_set(led_on);
-        vTaskDelay(pdMS_TO_TICKS(s_blink_period_ms / 2));
-    }
-}
+/* Owned by the driver — housekeeping calls app_led_tick(). */
+static uint32_t s_blink_period_ms;   /* 0 = off */
+static uint32_t s_last_toggle;
+static bool     s_led_state;
 
 void app_led_init(void)
 {
@@ -38,29 +21,34 @@ void app_led_init(void)
     };
 
     ESP_ERROR_CHECK(gpio_config(&io_conf));
-    led_set(false);
+    gpio_set_level(LED_GPIO, 0);
+}
+
+void app_led_set(bool on)
+{
+    gpio_set_level(LED_GPIO, on ? 1 : 0);
 }
 
 void app_led_start_blink(uint32_t period_ms)
 {
-    if (s_led_blink_task_handle != NULL)
-    {
-        /* Already blinking — update period if changed */
-        s_blink_period_ms = period_ms;
-        return;
-    }
-
     s_blink_period_ms = period_ms;
-    xTaskCreate(led_blink_task, "led_blink", 2048, NULL, 2, &s_led_blink_task_handle);
 }
 
 void app_led_stop_blink(bool led_on)
 {
-    if (s_led_blink_task_handle != NULL)
-    {
-        vTaskDelete(s_led_blink_task_handle);
-        s_led_blink_task_handle = NULL;
-    }
+    s_blink_period_ms = 0;
+    app_led_set(led_on);
+}
 
-    led_set(led_on);
+/* Called periodically by the housekeeping task. */
+void app_led_tick(uint32_t now_ms)
+{
+    if (s_blink_period_ms == 0)
+        return;
+
+    if (now_ms - s_last_toggle >= s_blink_period_ms / 2) {
+        s_led_state = !s_led_state;
+        gpio_set_level(LED_GPIO, s_led_state ? 1 : 0);
+        s_last_toggle = now_ms;
+    }
 }

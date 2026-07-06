@@ -1,4 +1,4 @@
-idf_component_register(SRCS "app_key.c" "main.c"
+idf_component_register(SRCS "app_housekeeping.c" "app_key.c" "main.c"
                             "app_wifi.c"
                             "app_led.c"
                             "app_ble.c"

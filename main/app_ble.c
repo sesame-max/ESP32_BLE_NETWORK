@@ -5,6 +5,7 @@
 
 #include "app_key.h"
 #include "app_led.h"
+#include "app_wifi.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_mac.h"
@@ -84,7 +85,7 @@ static bool s_advertising;
 static bool s_suppress_adv;
 
 /* ---- WiFi scan state ---- */
-#define MAX_SCAN_APS 20
+/* MAX_SCAN_APS defined in app_wifi.h */
 #define SCAN_RESULTS_BUF_SIZE 1024
 static bool s_scanning;
 static uint16_t s_ap_count;
@@ -164,14 +165,10 @@ static void on_disconnect(void *arg, esp_event_base_t base,
     s_rssi = 0;
     s_connected_ssid[0] = '\0';
     update_status();
+    /* BLE advertising is started by app_wifi.c after all retries are
+     * exhausted — not on the first disconnect. */
 
-    /* WiFi disconnected → start BLE advertising for provisioning */
-    if (s_ble_ready)
-    {
-        app_ble_advertise(true);
-    }
 }
-
 /* ---- WiFi scan handler ---- */
 static const char *auth_mode_str(wifi_auth_mode_t auth)
 {
@@ -203,13 +200,13 @@ static const char *auth_mode_str(wifi_auth_mode_t auth)
 static void on_scan_done(void *arg, esp_event_base_t base,
                          int32_t id, void *data)
 {
-    uint16_t count = MAX_SCAN_APS;
+    uint16_t count;
     uint16_t i, j;
     int len;
 
     s_scanning = false;
 
-    esp_wifi_scan_get_ap_records(&count, s_ap_records);
+    count = app_wifi_get_scan_results(s_ap_records, MAX_SCAN_APS);
 
     /* Dedup: for same SSID, keep only the one with best RSSI */
     uint16_t dedup = 0;
@@ -625,9 +622,9 @@ static void on_sync(void)
 
     if (has_cfg)
     {
-        /* Saved config present — give WiFi time to connect before BLE */
-        ESP_LOGI(TAG, "WiFi config found, delaying BLE for 5s");
-        xTaskCreate(delayed_adv_task, "ble_delay", 2048, NULL, 3, NULL);
+        /* Saved config present — WiFi module starts BLE advertising
+         * only after all retry attempts are exhausted.  Do nothing. */
+        ESP_LOGI(TAG, "WiFi config found, BLE provisioning deferred to WiFi");
     }
     else
     {
@@ -639,7 +636,7 @@ static void on_sync(void)
 /* ---- Task: start advertising after delay (for saved-WiFi boot) ---- */
 static void delayed_adv_task(void *arg)
 {
-    vTaskDelay(pdMS_TO_TICKS(5000));
+    vTaskDelay(pdMS_TO_TICKS(15000));
 
     if (!s_wifi_connected && !s_advertising)
     {
@@ -692,36 +689,29 @@ static void try_connect_saved_wifi(void)
     }
 }
 
-/* ---- Button monitor task ---- */
-static void ble_button_task(void *arg)
+/* ---- KEY long-press callback (fired by housekeeping task) ---- */
+static void on_key_long_press(void)
 {
-    while (1)
+    if (s_connected)
     {
-        if (app_key_is_long_pressed())
-        {
-            if (s_connected)
-            {
-                /* BLE connected → disconnect + try saved WiFi */
-                ESP_LOGI(TAG, "Long press: exit BLE, connect saved WiFi");
-                s_suppress_adv = true;
-                ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
-                try_connect_saved_wifi();
-            }
-            else if (s_advertising)
-            {
-                /* BLE advertising (no client) → stop + try saved WiFi */
-                ESP_LOGI(TAG, "Long press: stop advertising, connect saved WiFi");
-                app_ble_advertise(false);
-                try_connect_saved_wifi();
-            }
-            else
-            {
-                /* BLE off → start BLE advertising */
-                ESP_LOGI(TAG, "Long press: enabling BLE");
-                app_ble_advertise(true);
-            }
-        }
-        vTaskDelay(pdMS_TO_TICKS(100));
+        /* BLE connected → disconnect + try saved WiFi */
+        ESP_LOGI(TAG, "Long press: exit BLE, connect saved WiFi");
+        s_suppress_adv = true;
+        ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+        try_connect_saved_wifi();
+    }
+    else if (s_advertising)
+    {
+        /* BLE advertising (no client) → stop + try saved WiFi */
+        ESP_LOGI(TAG, "Long press: stop advertising, connect saved WiFi");
+        app_ble_advertise(false);
+        try_connect_saved_wifi();
+    }
+    else
+    {
+        /* BLE off → start BLE advertising */
+        ESP_LOGI(TAG, "Long press: enabling BLE");
+        app_ble_advertise(true);
     }
 }
 
@@ -795,7 +785,6 @@ void app_ble_init(void)
     s_ble_ready = true;
     ESP_LOGI(TAG, "BLE init done");
 
-    /* Start button monitor task for long-press to re-enable BLE */
-    app_key_init();
-    xTaskCreate(ble_button_task, "ble_btn", 3072, NULL, 3, NULL);
+    /* Register key long-press callback (handled by housekeeping task) */
+    app_key_register_long_press_cb(on_key_long_press);
 }
